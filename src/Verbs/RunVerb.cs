@@ -41,7 +41,23 @@ namespace Toolkit
             List<Task<int>> jobs = new List<Task<int>>();
 
             if (cfg.Reg.Enabled) jobs.Add(Task.Run(delegate { return Safe("REG", delegate { return RegVerb.Run(cfg); }); }));
-            if (cfg.Audio.Enabled) jobs.Add(Task.Run(delegate { return Safe("AUDIO", delegate { return AudioVerb.Run(cfg); }); }));
+            if (cfg.Audio.Enabled)
+            {
+                jobs.Add(Task.Run(delegate
+                {
+                    return Safe("AUDIO", delegate
+                    {
+                        // Аудиовыходы видеокарты (HDMI/DisplayPort) появляются только вместе с драйвером:
+                        // «только USB» до его загрузки их не увидит и оставит включёнными.
+                        if (cfg.Audio.UsbOnly.HasValue && cfg.Audio.UsbOnly.Value)
+                        {
+                            ResolutionsVerb.WaitForGpuDriverOnce(cfg);
+                        }
+
+                        return AudioVerb.Run(cfg);
+                    });
+                }));
+            }
             if (cfg.Symlink.Enabled) jobs.Add(Task.Run(delegate { return Safe("SYMLINK", delegate { return SymlinkVerb.Run(cfg, null); }); }));
 
             // Оба шага могут на миг переключить экран, поэтому идут друг за другом
@@ -96,7 +112,7 @@ namespace Toolkit
             }
 
             // Самым последним: к этому моменту explorer, драйвер и остальные шаги отработали.
-            worst = Math.Max(worst, Safe("RES", delegate { return ResolutionsVerb.EnsureMaxRefresh(cfg); }));
+            worst =Math.Max(worst, Safe("RES", delegate { return ResolutionsVerb.EnsureMaxRefresh(cfg); }));
 
             return worst;
         }

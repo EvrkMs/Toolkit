@@ -10,10 +10,25 @@ namespace Toolkit
             string dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-            using (FileStream fs = File.Create(path))
+            // Пишем во временный файл и подменяем: File.Create по самому профилю обнуляет его
+            // сразу, и сбой или убитый посреди записи процесс оставлял профиль пустым (0 байт).
+            string temp = path + ".tmp";
+            try
             {
-                DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(T));
-                serializer.WriteObject(fs, value);
+                using (FileStream fs = File.Create(temp))
+                {
+                    DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(T));
+                    serializer.WriteObject(fs, value);
+                    fs.Flush(true);
+                }
+
+                if (File.Exists(path)) File.Replace(temp, path, null);
+                else File.Move(temp, path);
+            }
+            catch
+            {
+                try { File.Delete(temp); } catch { }
+                throw;
             }
         }
 

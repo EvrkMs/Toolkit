@@ -44,8 +44,11 @@ namespace Toolkit
                 // дефолтными становятся USB, и дальнейшие шаги работают с ними.
                 if (audio.UsbOnly.HasValue && audio.UsbOnly.Value)
                 {
-                    ApplyUsbOnly(EDataFlow.eRender, "out");
-                    ApplyUsbOnly(EDataFlow.eCapture, "in");
+                    LogEndpoints(EDataFlow.eRender, "out");
+                    // Вывод: не-USB отключается всегда, даже когда USB не подключён.
+                    // Ввод: только при живом USB-микрофоне, как раньше.
+                    ApplyUsbOnly(EDataFlow.eRender, "out", false);
+                    ApplyUsbOnly(EDataFlow.eCapture, "in", true);
                 }
 
                 if (audio.SpeakerVolume >= 0)
@@ -104,12 +107,25 @@ namespace Toolkit
             }
         }
 
+        /// <summary>Все конечные точки направления в любом состоянии — чтобы по логу было видно, что осталось.</summary>
+        private static void LogEndpoints(EDataFlow flow, string label)
+        {
+            foreach (EndpointRef endpoint in EnumerateEndpoints(flow, DEVICE_STATE_ALL, "diag"))
+            {
+                bool active = (endpoint.State & (int)DEVICE_STATE_ACTIVE) != 0;
+                Log.Write("AUDIO", "usbOnly " + label + " seen state=" + StateToString(endpoint.State) +
+                                   (active ? " usb=" + IsUsbEndpoint(endpoint.Device) : "") +
+                                   " name=" + GetEndpointName(endpoint.Device));
+            }
+        }
+
         /// <summary>
-        /// Для каждого направления отдельно: если есть активное USB-устройство, все остальные
-        /// (HDMI/NVIDIA, встроенное, Bluetooth) отключаются, а USB становится устройством по умолчанию.
-        /// Без USB-устройства направление не трогается, чтобы не остаться совсем без звука.
+        /// Для каждого направления отдельно: все не-USB устройства (HDMI/NVIDIA, встроенное,
+        /// Bluetooth) отключаются, а активное USB становится устройством по умолчанию.
+        /// requireUsb=true: без активного USB направление не трогается, чтобы не остаться без него совсем.
+        /// requireUsb=false: остальные отключаются в любом случае.
         /// </summary>
-        private static void ApplyUsbOnly(EDataFlow flow, string label)
+        private static void ApplyUsbOnly(EDataFlow flow, string label, bool requireUsb)
         {
             List<EndpointRef> usb = new List<EndpointRef>();
             List<EndpointRef> others = new List<EndpointRef>();
@@ -127,7 +143,7 @@ namespace Toolkit
                 if ((endpoint.State & (int)DEVICE_STATE_ACTIVE) != 0) usbActive = true;
             }
 
-            if (!usbActive)
+            if (!usbActive && requireUsb)
             {
                 Log.Write("AUDIO", "usbOnly " + label + " SKIP: нет активного USB-устройства (other=" + others.Count + ")");
                 return;
@@ -145,9 +161,10 @@ namespace Toolkit
             }
 
             // Сначала USB по умолчанию: иначе система переключит дефолт на случайное устройство.
-            EndpointRef primaryUsb = FindPrimaryActive(usb);
+            EndpointRef primaryUsb = usbActive ? FindPrimaryActive(usb) : null;
             foreach (ERole role in new[] { ERole.eConsole, ERole.eMultimedia, ERole.eCommunications })
             {
+                if (primaryUsb == null) break;
                 int hrDefault = policy.SetDefaultEndpoint(primaryUsb.Id, role);
                 if (hrDefault != 0) Log.Write("AUDIO", "usbOnly " + label + " default " + role + " FAIL hr=" + Hr(hrDefault));
             }
@@ -162,7 +179,7 @@ namespace Toolkit
             }
 
             Log.Write("AUDIO", "usbOnly " + label + " usb=" + usb.Count + " disabled=" + disabled + "/" + others.Count +
-                               " default=" + GetEndpointName(primaryUsb.Device));
+                               " default=" + (primaryUsb == null ? "<нет активного USB>" : GetEndpointName(primaryUsb.Device)));
         }
 
         /// <summary>USB, если коннектор конечной точки ведёт на адаптер с путём usb#vid_...</summary>

@@ -100,25 +100,31 @@ namespace Toolkit
             if (cli != null) resolution = cli.Option("--resolution", resolution);
 
             string profilePath = ProfilePath(resolution);
-            if (!File.Exists(profilePath))
+            Snapshot snapshot = TryReadProfile(profilePath);
+            if (snapshot == null)
             {
-                string[] candidates = Directory.GetFiles(Paths.ShortcutProfilesDir, "*.json");
-                string fallback = candidates.OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
-                if (fallback == null)
+                // Нет профиля под это разрешение или он битый: берём самый свежий читаемый.
+                string own = profilePath;
+                foreach (string candidate in Directory.GetFiles(Paths.ShortcutProfilesDir, "*.json")
+                             .OrderByDescending(File.GetLastWriteTimeUtc))
                 {
-                    Log.Write("SHORTCUT", "no profile for " + resolution + " and no fallback");
+                    if (string.Equals(candidate, own, StringComparison.OrdinalIgnoreCase)) continue;
+
+                    snapshot = TryReadProfile(candidate);
+                    if (snapshot != null)
+                    {
+                        profilePath = candidate;
+                        break;
+                    }
+                }
+
+                if (snapshot == null)
+                {
+                    Log.Write("SHORTCUT", "no usable profile for " + resolution + " and no fallback");
                     return 10;
                 }
 
-                profilePath = fallback;
-                Log.Write("SHORTCUT", "no profile for " + resolution + ", using fallback: " + profilePath);
-            }
-
-            Snapshot snapshot = Json.Read<Snapshot>(profilePath);
-            if (snapshot == null)
-            {
-                Log.Write("SHORTCUT", "profile parse failed: " + profilePath);
-                return 10;
+                Log.Write("SHORTCUT", "no usable profile for " + resolution + ", using fallback: " + profilePath);
             }
 
             List<ShortcutData> shortcuts = snapshot.Shortcuts ?? new List<ShortcutData>();
@@ -161,6 +167,30 @@ namespace Toolkit
 
             Log.Write("SHORTCUT", "loaded " + profilePath + " restored=" + restored + " removedExtra=" + removed);
             return 0;
+        }
+
+        /// <summary>null, если профиля нет, он пуст или не разбирается; причина пишется в лог.</summary>
+        private static Snapshot TryReadProfile(string path)
+        {
+            if (!File.Exists(path)) return null;
+
+            try
+            {
+                if (new FileInfo(path).Length == 0)
+                {
+                    Log.Write("SHORTCUT", "WARN профиль пуст (0 байт), нужен повторный shortcuts save: " + path);
+                    return null;
+                }
+
+                Snapshot snapshot = Json.Read<Snapshot>(path);
+                if (snapshot == null) Log.Write("SHORTCUT", "WARN профиль не разобран: " + path);
+                return snapshot;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("SHORTCUT", "WARN профиль повреждён: " + path + " :: " + ex.Message);
+                return null;
+            }
         }
 
         private static string ProfilePath(string resolution)

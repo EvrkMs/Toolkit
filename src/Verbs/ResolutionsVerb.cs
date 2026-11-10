@@ -35,7 +35,7 @@ namespace Toolkit
                 return 10;
             }
 
-            WaitForGpuDriver(display);
+            WaitForGpuDriverOnce(cfg);
 
             uint displayId;
             try
@@ -141,6 +141,28 @@ namespace Toolkit
 
             Log.Write(C, "DONE failed=" + failed);
             return failed == 0 ? 0 : 10;
+        }
+
+        private static readonly object DriverWaitLock = new object();
+        private static bool _driverWaited;
+
+        /// <summary>
+        /// Общее ожидание драйвера для шагов, идущих параллельно (разрешения, звук):
+        /// ждёт первый вызвавший, остальные блокируются до его результата и не ждут повторно.
+        /// </summary>
+        public static void WaitForGpuDriverOnce(ToolkitConfig cfg)
+        {
+            lock (DriverWaitLock)
+            {
+                if (_driverWaited) return;
+                _driverWaited = true;
+
+                string configured = cfg.Resolutions == null ? null : cfg.Resolutions.Display;
+                string display = string.IsNullOrWhiteSpace(configured) ? DisplayInterop.PrimaryDisplayName() : configured;
+                if (string.IsNullOrWhiteSpace(display)) return;
+
+                WaitForGpuDriver(display);
+            }
         }
 
         /// <summary>
