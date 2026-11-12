@@ -245,8 +245,6 @@ namespace Toolkit
                 string primaryPath = Path.Combine(primaryDir, item.FileName);
                 string fallbackPath = Path.Combine(userDesktop, item.FileName);
 
-                if (File.Exists(primaryPath) || File.Exists(fallbackPath)) continue;
-
                 byte[] content;
                 try
                 {
@@ -255,6 +253,36 @@ namespace Toolkit
                 catch
                 {
                     Log.Write("SHORTCUT", "WARN invalid base64: " + item.FileName);
+                    continue;
+                }
+
+                // Ярлык на месте, но содержимое не как в профиле (испорчен, ведёт не туда):
+                // перезаписываем. Раньше существующий файл пропускался, и битый ярлык оставался.
+                string existingPath = File.Exists(primaryPath) ? primaryPath
+                    : File.Exists(fallbackPath) ? fallbackPath
+                    : null;
+
+                if (existingPath != null)
+                {
+                    try
+                    {
+                        if (Bytes.Equal(File.ReadAllBytes(existingPath), content)) continue;
+
+                        FileAttributes attributes = File.GetAttributes(existingPath);
+                        if ((attributes & FileAttributes.ReadOnly) != 0)
+                        {
+                            File.SetAttributes(existingPath, attributes & ~FileAttributes.ReadOnly);
+                        }
+
+                        File.WriteAllBytes(existingPath, content);
+                        Log.Write("SHORTCUT", "refreshed: " + existingPath);
+                        restored++;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Write("SHORTCUT", "WARN refresh failed: " + existingPath + " :: " + ex.Message);
+                    }
+
                     continue;
                 }
 
