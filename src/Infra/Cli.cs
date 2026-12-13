@@ -18,7 +18,7 @@ namespace Toolkit
         {
             "--config", "--explorer-restart", "--root", "--source", "--dest",
             "--recreate", "--include-programdata", "--include-program-files",
-            "--resolution", "--profile"
+            "--resolution"
         };
 
         public static Cli Parse(string[] args)
@@ -33,8 +33,10 @@ namespace Toolkit
 
                 if (a.StartsWith("--", StringComparison.Ordinal) || a.StartsWith("-", StringComparison.Ordinal))
                 {
-                    if (IsValueOption(a) && i + 1 < args.Length)
+                    if (IsValueOption(a))
                     {
+                        if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i+1]) || args[i+1].StartsWith("-"))
+                            throw new ArgumentException("Нет значения для " + a);
                         cli._options[Normalize(a)] = args[++i];
                     }
                     else
@@ -50,7 +52,48 @@ namespace Toolkit
             if (positional.Count > 0) cli.Verb = positional[0];
             if (positional.Count > 1) cli.SubVerb = positional[1];
 
+            if (positional.Count > 2) throw new ArgumentException("Лишний аргумент: " + positional[2]);
+            cli.Verb = cli.Verb.ToLowerInvariant();
+            cli.SubVerb = cli.SubVerb.ToLowerInvariant();
             return cli;
+        }
+
+        public void Validate()
+        {
+            string command = (Verb + " " + SubVerb).Trim();
+            switch (command)
+            {
+                case "run": case "boot": case "user": case "reg": case "nvidia":
+                case "resolutions": case "scaling": case "audio": case "symlink":
+                case "steam": case "steam icons": case "explorer restart":
+                case "taskbar save": case "taskbar load": case "shortcuts save": case "shortcuts load":
+                case "guard": case "guard install": case "guard remove": case "guard status": break;
+                default: throw new ArgumentException("Неизвестная или неполная команда: " + command);
+            }
+            foreach (string flag in _flags)
+            {
+                if (flag == "--v" || flag == "--verbose" || flag == "--sandbox") continue;
+                if (flag == "--dry-run" && Verb == "symlink") continue;
+                throw new ArgumentException("Неизвестный ключ: " + flag);
+            }
+            foreach (string key in _options.Keys)
+            {
+                if (key == "--config") continue;
+                if (key == "--explorer-restart" && Verb != "boot" &&
+                    Matches(key, "auto|never|force")) continue;
+                if (key == "--resolution" && Verb == "shortcuts" && Matches(key, "[1-9][0-9]*x[1-9][0-9]*")) continue;
+                if (Verb == "symlink" && (key == "--root" || key == "--source" || key == "--dest" ||
+                    ((key == "--recreate" || key.StartsWith("--include-")) && Matches(key, "true|false|1|0|yes|no|on|off")))) continue;
+                throw new ArgumentException("Проверьте параметр " + key + " для " + command);
+            }
+            if (_options.ContainsKey("--source") != _options.ContainsKey("--dest"))
+                throw new ArgumentException("--source и --dest задаются вместе");
+        }
+
+        private bool Matches(string key, string pattern)
+        {
+            return System.Text.RegularExpressions.Regex.IsMatch(_options[key], "^(" + pattern + ")$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         }
 
         public string Option(string name, string fallback)
@@ -95,7 +138,7 @@ namespace Toolkit
         private static string Normalize(string arg)
         {
             if (string.IsNullOrEmpty(arg)) return "";
-            return arg.StartsWith("--", StringComparison.Ordinal) ? arg : "--" + arg.TrimStart('-');
+            return "--" + arg.TrimStart('-').ToLowerInvariant();
         }
     }
 }

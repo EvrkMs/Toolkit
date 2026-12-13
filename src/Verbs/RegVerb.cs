@@ -7,7 +7,7 @@ namespace Toolkit
 {
     internal static class RegVerb
     {
-        public static int Run(ToolkitConfig cfg)
+        public static int Run(ToolkitConfig cfg, bool boot = false)
         {
             if (!cfg.Reg.Enabled)
             {
@@ -15,10 +15,11 @@ namespace Toolkit
                 return 0;
             }
 
-            List<string> files = Collect(cfg.Reg);
+            string directory = boot ? Path.Combine(Paths.RegFilesDir, "boot") : Paths.RegFilesDir;
+            List<string> files = Collect(cfg.Reg, directory, boot);
             if (files.Count == 0)
             {
-                Log.Write("REG", "no .reg files (expected in " + Paths.RegFilesDir + ")");
+                Log.Write("REG", "no .reg files (expected in " + directory + ")");
                 return 0;
             }
 
@@ -52,14 +53,14 @@ namespace Toolkit
             return failed == 0 ? 0 : 10;
         }
 
-        private static List<string> Collect(RegConfig cfg)
+        private static List<string> Collect(RegConfig cfg, string directory, bool boot)
         {
             List<string> result = new List<string>();
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            if (Directory.Exists(Paths.RegFilesDir))
+            if (Directory.Exists(directory))
             {
-                string[] found = Directory.GetFiles(Paths.RegFilesDir, "*.reg", SearchOption.TopDirectoryOnly);
+                string[] found = Directory.GetFiles(directory, "*.reg", SearchOption.TopDirectoryOnly);
                 foreach (string file in found.OrderBy(Path.GetFileName))
                 {
                     string full = Path.GetFullPath(file);
@@ -67,7 +68,7 @@ namespace Toolkit
                 }
             }
 
-            if (cfg.Files != null)
+            if (!boot && cfg.Files != null)
             {
                 foreach (string file in cfg.Files)
                 {

@@ -35,7 +35,8 @@ namespace Toolkit
                 return 10;
             }
 
-            WaitForGpuDriverOnce(cfg);
+            if (!WaitForGpuDriverOnce(cfg)) return 10;
+            WaitForModes(display);
 
             uint displayId;
             try
@@ -145,34 +146,36 @@ namespace Toolkit
 
         private static readonly object DriverWaitLock = new object();
         private static bool _driverWaited;
+        private static bool _driverReady;
+        private static int _driverWaitMs;
 
         /// <summary>
         /// Общее ожидание драйвера для шагов, идущих параллельно (разрешения, звук):
         /// ждёт первый вызвавший, остальные блокируются до его результата и не ждут повторно.
         /// </summary>
-        public static void WaitForGpuDriverOnce(ToolkitConfig cfg)
+        public static bool WaitForGpuDriverOnce(ToolkitConfig cfg)
         {
             lock (DriverWaitLock)
             {
-                if (_driverWaited) return;
+                if (_driverWaited) return _driverReady;
                 _driverWaited = true;
 
-                string configured = cfg.Resolutions == null ? null : cfg.Resolutions.Display;
+                string configured = cfg.Resolutions.Enabled ? cfg.Resolutions.Display : cfg.Scaling.Display;
                 string display = string.IsNullOrWhiteSpace(configured) ? DisplayInterop.PrimaryDisplayName() : configured;
-                if (string.IsNullOrWhiteSpace(display)) return;
-
-                WaitForGpuDriver(display);
+                if (string.IsNullOrWhiteSpace(display)) { Log.Write(C, "FAIL display missing"); return false; }
+                _driverReady = WaitForGpuDriver(display);
+                return _driverReady;
             }
         }
 
         /// <summary>
-        /// Ждёт, пока дисплей перейдёт на драйвер NVIDIA и список частот перестанет меняться.
+        /// Ждёт, пока дисплей перейдёт на драйвер NVIDIA.
         /// Раньше шаг стартовал сразу и мог поймать базовый адаптер с 60 Гц.
         /// </summary>
-        private static void WaitForGpuDriver(string display)
+        private static bool WaitForGpuDriver(string display)
         {
             const int driverTimeoutMs = 60000;
-            const int stableReadsNeeded = 3;
+
 
             int waited = 0;
             bool nvidia = false;
@@ -192,9 +195,17 @@ namespace Toolkit
             if (!nvidia)
             {
                 Log.Write(C, "WARN driver NVIDIA не появился за " + (waited / 1000) + " c, adapter=" + DisplayInterop.AdapterDescription(display));
-                return;
+                return false;
             }
+            _driverWaitMs = waited;
+            return true;
+        }
 
+        private static void WaitForModes(string display)
+        {
+            const int driverTimeoutMs = 60000;
+            const int stableReadsNeeded = 3;
+            int waited = _driverWaitMs;
             // Драйвер загружен, но EDID и список режимов могут дочитываться: ждём стабильного максимума.
             int nativeW, nativeH;
             if (!DisplayInterop.TryGetNativeSize(display, out nativeW, out nativeH))
@@ -216,11 +227,12 @@ namespace Toolkit
                 waited += 500;
             }
 
+            if (stable < stableReadsNeeded) Log.Write(C, "WARN refresh modes not stable");
             Log.Write(C, "driver ready after " + (waited / 1000.0).ToString("0.#") + " c, max@" + nativeW + "x" + nativeH + "=" + last + "Hz");
         }
 
         /// <summary>
-        /// Вызывается последним шагом прогона. После загрузки Windows часто остаётся на 60 Гц,
+        /// После применения настроек дисплея. После загрузки Windows часто остаётся на 60 Гц,
         /// хотя монитор отдаёт больше: если максимальная частота не выставлена, поднимаем
         /// текущий режим до неё при том же разрешении. Иначе ничего не трогаем.
         /// </summary>
@@ -237,25 +249,29 @@ namespace Toolkit
                 return 10;
             }
 
-            ApplyMaxRefresh(display);
-            return 0;
+            return ApplyMaxRefresh(display);
         }
 
-        private static void ApplyMaxRefresh(string display)
+        private static int ApplyMaxRefresh(string display)
         {
             DEVMODE cur = DisplayInterop.CurrentMode(display);
             int max = DisplayInterop.MaxRefresh(display, cur.dmPelsWidth, cur.dmPelsHeight);
 
+            if (max <= 0) { Log.Write(C, "FAIL no refresh modes"); return 10; }
             if (max <= cur.dmDisplayFrequency)
             {
                 Log.Write(C, "refresh OK " + cur.dmDisplayFrequency + "Hz (max=" + max + ")");
-                return;
+                return 0;
             }
 
             int rc = DisplayInterop.SetRefresh(display, max);
             Log.Write(C, rc == 0
                 ? "refresh " + cur.dmDisplayFrequency + " -> " + max + "Hz"
                 : "WARN refresh set to " + max + "Hz failed code=" + rc);
+            if (rc != 0) return 10;
+            int actual = DisplayInterop.CurrentMode(display).dmDisplayFrequency;
+            Log.Write(C, "verify refresh=" + actual + "Hz");
+            return actual == max ? 0 : 10;
         }
 
         private static bool IsCustom(List<NV_CUSTOM_DISPLAY> existing, int width, int height)

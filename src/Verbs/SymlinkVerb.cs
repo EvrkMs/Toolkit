@@ -58,7 +58,7 @@ namespace Toolkit
             return string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
         }
 
-        public static int Run(ToolkitConfig cfg, Cli cli)
+        public static int Run(ToolkitConfig cfg, Cli cli, string phase = "run")
         {
             if (!cfg.Symlink.Enabled && cli == null)
             {
@@ -84,10 +84,15 @@ namespace Toolkit
             }
 
             bool singleMode = !string.IsNullOrWhiteSpace(opt.Source) && !string.IsNullOrWhiteSpace(opt.Dest);
-            List<Mapping> mappings = singleMode ? BuildSingleMapping(opt) : BuildAutoMappings(opt);
+            List<Mapping> mappings = singleMode ? BuildSingleMapping(opt) : BuildAutoMappings(opt, phase);
 
             if (mappings.Count == 0)
             {
+                if (phase != "run" && Directory.Exists(Environment.ExpandEnvironmentVariables(opt.Root ?? "")))
+                {
+                    Log.Write("SYMLINK", "SKIP no mappings for " + phase);
+                    return 0;
+                }
                 Log.Write("SYMLINK", "no valid mappings (root=" + opt.Root + ")");
                 return 10;
             }
@@ -126,7 +131,7 @@ namespace Toolkit
             return list;
         }
 
-        private static List<Mapping> BuildAutoMappings(Options opt)
+        private static List<Mapping> BuildAutoMappings(Options opt, string phase)
         {
             List<Mapping> list = new List<Mapping>();
             string root = Environment.ExpandEnvironmentVariables(opt.Root ?? "");
@@ -136,12 +141,16 @@ namespace Toolkit
                 return list;
             }
 
-            AddMappingIfExists(list, @"AppData\Local", Path.Combine(root, "AppData", "Local"),
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
-            AddMappingIfExists(list, @"AppData\LocalLow", Path.Combine(root, "AppData", "LocalLow"),
-                GetLocalLowPath());
-            AddMappingIfExists(list, @"AppData\Roaming", Path.Combine(root, "AppData", "Roaming"),
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+            if (phase != "boot")
+            {
+                AddMappingIfExists(list, @"AppData\Local", Path.Combine(root, "AppData", "Local"),
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                AddMappingIfExists(list, @"AppData\LocalLow", Path.Combine(root, "AppData", "LocalLow"),
+                    GetLocalLowPath());
+                AddMappingIfExists(list, @"AppData\Roaming", Path.Combine(root, "AppData", "Roaming"),
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+            }
+            if (phase == "user") return list;
 
             if (opt.IncludeProgramData)
             {

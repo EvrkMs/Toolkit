@@ -29,8 +29,15 @@ namespace Toolkit
             Log.Write("EXPLORER", "restart requested: " + reason);
         }
 
-        /// <summary>Возвращает true, если explorer был реально перезапущен.</summary>
-        public static bool Commit()
+        /// <summary>Код 10, если запрошенный перезапуск не удался.</summary>
+        public static int Apply()
+        {
+            bool required = !string.Equals(Policy, PolicyNever, StringComparison.OrdinalIgnoreCase) &&
+                (Pending || string.Equals(Policy, PolicyForce, StringComparison.OrdinalIgnoreCase));
+            return Commit() || !required ? 0 : 10;
+        }
+
+        private static bool Commit()
         {
             bool force = string.Equals(Policy, PolicyForce, StringComparison.OrdinalIgnoreCase);
 
@@ -83,8 +90,9 @@ namespace Toolkit
                 psi.UseShellExecute = true;
                 Process.Start(psi);
 
-                bool ready = WaitForShell(15000);                Log.Write("EXPLORER", "restarted (" + why + ") shellReady=" + ready);
-                return true;
+                bool ready = WaitForShell(15000);
+                Log.Write("EXPLORER", "restarted (" + why + ") shellReady=" + ready);
+                return ready;
             }
             catch (Exception ex)
             {

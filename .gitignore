@@ -2,3 +2,5 @@ logs/*
 profiles/*
 reg/*
 *.exe
+Toolkit.wsb
+/SandboxReports/

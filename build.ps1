@@ -29,11 +29,10 @@ $references = @(
 
 # /platform:x64 обязателен: ShortcutsVerb читает память explorer.exe,
 # разрядность процессов должна совпадать.
-# /target:winexe - оконная подсистема: автозагрузка не мигает чёрным окном.
-# Вывод в терминал сохраняется через ConsoleBridge.AttachToParent().
+# Console subsystem: cmd and PowerShell wait for the exit code. VBS hides startup.
 $cscArgs = @(
-    "/nologo",
-    "/target:winexe",
+    "/nologo", "/codepage:65001",
+    "/target:exe",
     "/platform:x64",
     "/optimize+",
     "/out:$exe"

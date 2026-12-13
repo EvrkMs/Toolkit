@@ -42,6 +42,49 @@ namespace Toolkit
             return string.Equals(Path.GetExtension(fileName), ".url", StringComparison.OrdinalIgnoreCase);
         }
 
+        // Тестовый стол и профиль создаются заново, без чтения пользовательских файлов.
+        public static int Sandbox(Cli cli)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "Toolkit-" + Guid.NewGuid().ToString("N"));
+            string desktop = Path.Combine(root, "Desktop");
+            string file = Path.Combine(desktop, "Test.url");
+            string profile = Path.Combine(root, "test.json");
+            Directory.CreateDirectory(desktop);
+            try
+            {
+                const string sample = "[InternetShortcut]\r\nURL=https://example.invalid/";
+                File.WriteAllText(file, sample);
+                Snapshot data = new Snapshot {
+                    CreatedAt = DateTime.Now, Version = ProfileVersion,
+                    Resolution = cli.Option("--resolution", "1920x1080"),
+                    Shortcuts = new List<ShortcutData>(), IconPositions = new List<IconPosition>()
+                };
+                CaptureFromFolder(desktop, "user", data.Shortcuts);
+                Json.Write(profile, data);
+                Snapshot saved = Json.Read<Snapshot>(profile);
+                if (saved.Shortcuts.Count != 1 || saved.Resolution != data.Resolution ||
+                    !Bytes.Equal(File.ReadAllBytes(file), Convert.FromBase64String(saved.Shortcuts[0].ContentBase64)))
+                    throw new InvalidDataException("shortcut snapshot mismatch");
+                Console.WriteLine("SANDBOX save verified shortcuts=1 resolution=" + saved.Resolution);
+                if (cli.SubVerb == "load")
+                {
+                    File.WriteAllText(file, "changed");
+                    int failures = 0;
+                    if (Restore(saved.Shortcuts, ref failures, desktop, desktop) != 1 ||
+                        failures != 0 || File.ReadAllText(file) != sample) return 10;
+                    Console.WriteLine("SANDBOX load verified restored=1");
+                }
+                return 0;
+            }
+            finally
+            {
+                File.Delete(file);
+                File.Delete(profile);
+                Directory.Delete(desktop);
+                Directory.Delete(root);
+            }
+        }
+
         public static int Save(Cli cli)
         {
             Directory.CreateDirectory(Paths.ShortcutProfilesDir);
@@ -79,7 +122,7 @@ namespace Toolkit
             string path = ProfilePath(target);
             Json.Write(path, snapshot);
 
-            Log.Write("SHORTCUT", "saved " + path +
+            Log.Write("SHORTCUT", "saved and verified " + path +
                                   " shortcuts=" + snapshot.Shortcuts.Count +
                                   " icons=" + snapshot.IconPositions.Count);
 
@@ -129,8 +172,11 @@ namespace Toolkit
 
             List<ShortcutData> shortcuts = snapshot.Shortcuts ?? new List<ShortcutData>();
 
-            int removed = RemoveExtra(shortcuts, snapshot.Version >= ProfileVersion);
-            int restored = Restore(shortcuts);
+            int failures = 0;
+            int removed = RemoveExtra(shortcuts, snapshot.Version >= ProfileVersion, ref failures);
+            int restored = Restore(shortcuts, ref failures,
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory));
 
             // Иконки качаются параллельно с обновлением рабочего стола, до раскладки иконок:
             // обновление после раскладки могло бы сдвинуть уже расставленные позиции.
@@ -163,10 +209,10 @@ namespace Toolkit
                 Thread.Sleep(400);
             }
 
-            ApplyPositions(snapshot.IconPositions ?? new List<IconPosition>());
+            bool positioned = ApplyPositions(snapshot.IconPositions ?? new List<IconPosition>());
 
-            Log.Write("SHORTCUT", "loaded " + profilePath + " restored=" + restored + " removedExtra=" + removed);
-            return 0;
+            Log.Write("SHORTCUT", "loaded " + profilePath + " restored=" + restored + " removedExtra=" + removed + " failed=" + failures);
+            return positioned && failures == 0 ? 0 : 10;
         }
 
         /// <summary>null, если профиля нет, он пуст или не разбирается; причина пишется в лог.</summary>
@@ -228,10 +274,9 @@ namespace Toolkit
             }
         }
 
-        private static int Restore(List<ShortcutData> shortcuts)
+        private static int Restore(List<ShortcutData> shortcuts, ref int failures,
+            string userDesktop, string commonDesktop)
         {
-            string userDesktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-            string commonDesktop = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
             int restored = 0;
 
             foreach (ShortcutData item in shortcuts)
@@ -252,6 +297,7 @@ namespace Toolkit
                 }
                 catch
                 {
+                    failures++;
                     Log.Write("SHORTCUT", "WARN invalid base64: " + item.FileName);
                     continue;
                 }
@@ -280,6 +326,7 @@ namespace Toolkit
                     }
                     catch (Exception ex)
                     {
+                        failures++;
                         Log.Write("SHORTCUT", "WARN refresh failed: " + existingPath + " :: " + ex.Message);
                     }
 
@@ -303,6 +350,7 @@ namespace Toolkit
                     }
                     catch (Exception ex)
                     {
+                        failures++;
                         Log.Write("SHORTCUT", "WARN restore failed: " + item.FileName + " :: " + ex.Message);
                     }
                 }
@@ -311,7 +359,7 @@ namespace Toolkit
             return restored;
         }
 
-        private static int RemoveExtra(List<ShortcutData> shortcuts, bool includeUrl)
+        private static int RemoveExtra(List<ShortcutData> shortcuts, bool includeUrl, ref int failures)
         {
             string userDesktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             string commonDesktop = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
@@ -322,16 +370,16 @@ namespace Toolkit
                 if (!string.IsNullOrWhiteSpace(item.FileName)) allowed.Add(item.FileName);
             }
 
-            int removed = RemoveExtraFrom(userDesktop, allowed, includeUrl);
+            int removed = RemoveExtraFrom(userDesktop, allowed, includeUrl, ref failures);
             if (!string.Equals(userDesktop, commonDesktop, StringComparison.OrdinalIgnoreCase))
             {
-                removed += RemoveExtraFrom(commonDesktop, allowed, includeUrl);
+                removed += RemoveExtraFrom(commonDesktop, allowed, includeUrl, ref failures);
             }
 
             return removed;
         }
 
-        private static int RemoveExtraFrom(string folder, HashSet<string> allowed, bool includeUrl)
+        private static int RemoveExtraFrom(string folder, HashSet<string> allowed, bool includeUrl, ref int failures)
         {
             if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) return 0;
 
@@ -349,6 +397,7 @@ namespace Toolkit
                 }
                 catch (Exception ex)
                 {
+                    failures++;
                     Log.Write("SHORTCUT", "WARN remove failed: " + file + " :: " + ex.Message);
                 }
             }
@@ -371,12 +420,12 @@ namespace Toolkit
             return result;
         }
 
-        private static void ApplyPositions(List<IconPosition> positions)
+        private static bool ApplyPositions(List<IconPosition> positions)
         {
             if (positions.Count == 0)
             {
                 Log.Write("SHORTCUT", "applied positions: 0 (empty profile)");
-                return;
+                return true;
             }
 
             IntPtr listView;
@@ -388,7 +437,7 @@ namespace Toolkit
             if (!DesktopListView.TryGetStableItems(20000, out listView, out readyItems, out stabilized))
             {
                 Log.Write("SHORTCUT", "WARN desktop icons list empty, explorer desktop not ready");
-                return;
+                return false;
             }
 
             int itemCount = readyItems.Count;
@@ -478,25 +527,28 @@ namespace Toolkit
                                   " byIndexFallback=" + movedByIndex +
                                   " skipped=" + skipped);
 
-            Verify(positions);
+            return Verify(positions) && moved == positions.Count;
         }
 
-        private static void Verify(List<IconPosition> expected)
+        private static bool Verify(List<IconPosition> expected)
         {
             IntPtr listView;
             List<DesktopItem> current;
             if (!DesktopListView.TryGetItems(3000, out listView, out current))
             {
                 Log.Write("SHORTCUT", "verify positions: matched=0/0");
-                return;
+                return false;
             }
 
-            Dictionary<string, DesktopItem> byName = new Dictionary<string, DesktopItem>(StringComparer.OrdinalIgnoreCase);
-            foreach (DesktopItem item in current)
-            {
-                string key = NormalizeName(item.Name);
-                if (!byName.ContainsKey(key)) byName[key] = item;
-            }
+            return VerifyPositions(expected, current);
+        }
+
+        private static bool VerifyPositions(List<IconPosition> expected, List<DesktopItem> current)
+        {
+            // На общем и личном столах могут быть одноимённые ярлыки.
+            // Порядок перечисления Explorer после перемещения может измениться.
+            var byName = current.ToLookup(item => NormalizeName(item.Name), StringComparer.OrdinalIgnoreCase);
+            var used = new HashSet<DesktopItem>();
 
             int checkedCount = 0;
             int matched = 0;
@@ -506,19 +558,31 @@ namespace Toolkit
             {
                 if (string.IsNullOrWhiteSpace(pos.Name)) continue;
 
-                DesktopItem item;
-                if (!byName.TryGetValue(NormalizeName(pos.Name), out item)) continue;
-
                 checkedCount++;
-                if (Math.Abs(item.X - pos.X) <= tolerance && Math.Abs(item.Y - pos.Y) <= tolerance) matched++;
+                DesktopItem item = byName[NormalizeName(pos.Name)]
+                    .Where(candidate => !used.Contains(candidate))
+                    .OrderBy(candidate => Math.Max(Math.Abs((long)candidate.X - pos.X),
+                                                   Math.Abs((long)candidate.Y - pos.Y)))
+                    .FirstOrDefault();
+                if (item != null && Math.Abs((long)item.X - pos.X) <= tolerance &&
+                    Math.Abs((long)item.Y - pos.Y) <= tolerance)
+                {
+                    used.Add(item);
+                    matched++;
+                    continue;
+                }
+                Log.Write("SHORTCUT", "position mismatch: " + pos.Name +
+                    " expected=(" + pos.X + "," + pos.Y + ") actual=" +
+                    (item == null ? "missing" : "(" + item.X + "," + item.Y + ")"));
             }
 
             Log.Write("SHORTCUT", "verify positions: matched=" + matched + "/" + checkedCount);
 
-            if (checkedCount > 0 && matched < (checkedCount / 2))
+            if (matched < checkedCount)
             {
-                Log.Write("SHORTCUT", "WARN иконки не встали на места: проверь авто-упорядочивание и выравнивание по сетке");
+                Log.Write("SHORTCUT", "WARN не подтверждены позиции иконок: " + (checkedCount - matched));
             }
+            return matched == checkedCount;
         }
 
         private static Dictionary<string, Queue<int>> BuildNameIndex(List<DesktopItem> items)

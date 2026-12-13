@@ -28,6 +28,11 @@ namespace Toolkit
             public string Source;
         }
 
+        public static int RefreshUsbOutputs()
+        {
+            return ApplyUsbOnly(EDataFlow.eRender, "out", false) ? 0 : 10;
+        }
+
         public static int Run(ToolkitConfig cfg)
         {
             AudioConfig audio = cfg.Audio;
@@ -40,6 +45,7 @@ namespace Toolkit
 
             try
             {
+                bool failed = false;
                 // До громкости и AGC: после отключения лишних устройств
                 // дефолтными становятся USB, и дальнейшие шаги работают с ними.
                 if (audio.UsbOnly.HasValue && audio.UsbOnly.Value)
@@ -47,8 +53,8 @@ namespace Toolkit
                     LogEndpoints(EDataFlow.eRender, "out");
                     // Вывод: не-USB отключается всегда, даже когда USB не подключён.
                     // Ввод: только при живом USB-микрофоне, как раньше.
-                    ApplyUsbOnly(EDataFlow.eRender, "out", false);
-                    ApplyUsbOnly(EDataFlow.eCapture, "in", true);
+                    failed |= !ApplyUsbOnly(EDataFlow.eRender, "out", false);
+                    failed |= !ApplyUsbOnly(EDataFlow.eCapture, "in", true);
                 }
 
                 if (audio.SpeakerVolume >= 0)
@@ -56,12 +62,14 @@ namespace Toolkit
                     EndpointRef speaker = ResolvePreferredEndpoint(audio.SpeakerDeviceId, EDataFlow.eRender, false);
                     if (speaker == null)
                     {
+                        failed = true;
                         Log.Write("AUDIO", "speaker FAIL no-endpoint");
                     }
                     else
                     {
                         int hr;
                         bool ok = SetEndpointVolume(speaker.Device, audio.SpeakerVolume, out hr);
+                        failed |= !ok;
                         Log.Write("AUDIO", ok
                             ? "speaker OK " + audio.SpeakerVolume + "% id=" + speaker.Id
                             : "speaker FAIL hr=" + Hr(hr) + " id=" + speaker.Id);
@@ -75,12 +83,14 @@ namespace Toolkit
                 {
                     if (primaryCapture == null)
                     {
+                        failed = true;
                         Log.Write("AUDIO", "mic FAIL no-capture-endpoint");
                     }
                     else
                     {
                         int hr;
                         bool ok = SetEndpointVolume(primaryCapture.Device, audio.MicrophoneVolume, out hr);
+                        failed |= !ok;
                         Log.Write("AUDIO", ok
                             ? "mic OK " + audio.MicrophoneVolume + "% id=" + primaryCapture.Id + " source=" + primaryCapture.Source
                             : "mic FAIL hr=" + Hr(hr) + " id=" + primaryCapture.Id + " source=" + primaryCapture.Source);
@@ -97,8 +107,8 @@ namespace Toolkit
                     ApplyBoostDisable(captureTargets);
                 }
 
-                Log.Write("AUDIO", "DONE");
-                return 0;
+                Log.Write("AUDIO", failed ? "FAIL volume" : "DONE");
+                return failed ? 10 : 0;
             }
             catch (Exception ex)
             {
@@ -125,7 +135,7 @@ namespace Toolkit
         /// requireUsb=true: без активного USB направление не трогается, чтобы не остаться без него совсем.
         /// requireUsb=false: остальные отключаются в любом случае.
         /// </summary>
-        private static void ApplyUsbOnly(EDataFlow flow, string label, bool requireUsb)
+        private static bool ApplyUsbOnly(EDataFlow flow, string label, bool requireUsb)
         {
             List<EndpointRef> usb = new List<EndpointRef>();
             List<EndpointRef> others = new List<EndpointRef>();
@@ -146,7 +156,7 @@ namespace Toolkit
             if (!usbActive && requireUsb)
             {
                 Log.Write("AUDIO", "usbOnly " + label + " SKIP: нет активного USB-устройства (other=" + others.Count + ")");
-                return;
+                return true;
             }
 
             IPolicyConfig policy;
@@ -157,15 +167,17 @@ namespace Toolkit
             catch (Exception ex)
             {
                 Log.Write("AUDIO", "usbOnly " + label + " FAIL policy config: " + ex.Message);
-                return;
+                return false;
             }
 
+            bool success = true;
             // Сначала USB по умолчанию: иначе система переключит дефолт на случайное устройство.
             EndpointRef primaryUsb = usbActive ? FindPrimaryActive(usb) : null;
             foreach (ERole role in new[] { ERole.eConsole, ERole.eMultimedia, ERole.eCommunications })
             {
                 if (primaryUsb == null) break;
                 int hrDefault = policy.SetDefaultEndpoint(primaryUsb.Id, role);
+                success &= hrDefault == 0;
                 if (hrDefault != 0) Log.Write("AUDIO", "usbOnly " + label + " default " + role + " FAIL hr=" + Hr(hrDefault));
             }
 
@@ -180,6 +192,7 @@ namespace Toolkit
 
             Log.Write("AUDIO", "usbOnly " + label + " usb=" + usb.Count + " disabled=" + disabled + "/" + others.Count +
                                " default=" + (primaryUsb == null ? "<нет активного USB>" : GetEndpointName(primaryUsb.Device)));
+            return success && disabled == others.Count;
         }
 
         /// <summary>USB, если коннектор конечной точки ведёт на адаптер с путём usb#vid_...</summary>

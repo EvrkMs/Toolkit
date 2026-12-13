@@ -3,6 +3,12 @@ Option Explicit
 ' Скрытый запуск Toolkit при входе в систему.
 ' Пересобирает exe, если любой .cs новее собранного бинарника.
 
+Dim phase, rc
+phase = "run"
+If WScript.Arguments.Count > 1 Then WScript.Quit 2
+If WScript.Arguments.Count = 1 Then phase = LCase(WScript.Arguments(0))
+If phase <> "boot" And phase <> "user" And phase <> "run" Then WScript.Quit 2
+
 Dim fso, sh, base, ps, exePath, buildPs, srcDir
 
 Set fso = CreateObject("Scripting.FileSystemObject")
@@ -14,13 +20,16 @@ exePath = base & "\Toolkit.exe"
 buildPs = base & "\build.ps1"
 srcDir = base & "\src"
 
-If NeedRebuild(fso, exePath, srcDir) Then
-  sh.Run """" & ps & """ -NoProfile -ExecutionPolicy Bypass -File """ & buildPs & """", 0, True
+If phase = "run" Then
+ If NeedRebuild(fso, exePath, srcDir) Then
+  rc = sh.Run("""" & ps & """ -NoProfile -ExecutionPolicy Bypass -File """ & buildPs & """", 0, True)
+  If rc <> 0 Then WScript.Quit rc
+ End If
 End If
 
-If fso.FileExists(exePath) Then
-  sh.Run """" & exePath & """ run", 0, False
-End If
+If Not fso.FileExists(exePath) Then WScript.Quit 1
+rc = sh.Run("""" & exePath & """ " & phase, 0, True)
+WScript.Quit rc
 
 Function NeedRebuild(fileSystem, exe, sourceDir)
   NeedRebuild = False

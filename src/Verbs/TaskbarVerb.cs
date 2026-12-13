@@ -53,7 +53,7 @@ namespace Toolkit
             snapshot.TaskbandValues = CaptureTaskbandValues();
 
             Json.Write(Paths.TaskbarProfile, snapshot);
-            Log.Write("TASKBAR", "saved " + Paths.TaskbarProfile +
+            Log.Write("TASKBAR", "saved and verified " + Paths.TaskbarProfile +
                                  " files=" + snapshot.PinnedFiles.Count +
                                  " taskbandValues=" + snapshot.TaskbandValues.Count);
             return 0;

@@ -8,13 +8,24 @@ namespace Toolkit
     {
         private static readonly object _lock = new object();
         private static string _path;
-        private static bool _echo;
+        private static bool _verbose;
+        private static int _warnings;
+        public static int Warnings { get { return _warnings; } }
 
-        public static void Init(string baseDir, bool echoToConsole)
+        public static void Init(string baseDir, bool verbose, string command)
         {
-            _path = Path.Combine(baseDir, "logs", "toolkit.log");
-            Directory.CreateDirectory(Path.GetDirectoryName(_path));
-            _echo = echoToConsole;
+            string directory = Path.Combine(baseDir, "logs");
+            string name = "toolkit-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" +
+                command + "-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".log";
+            try
+            {
+                Directory.CreateDirectory(directory);
+                string path = Path.Combine(directory, name);
+                using (FileStream file = File.Open(path, FileMode.CreateNew, FileAccess.Write)) { }
+                _path = path;
+            }
+            catch (Exception ex) { Console.Error.WriteLine("WARN log: " + ex.Message); }
+            _verbose = verbose;
         }
 
         public static void Write(string component, string message)
@@ -24,9 +35,10 @@ namespace Toolkit
 
             lock (_lock)
             {
+                if (message.StartsWith("WARN") || message.Contains(" FAIL ")) _warnings++;
                 try
                 {
-                    File.AppendAllText(_path, line + Environment.NewLine, Encoding.UTF8);
+                    if (_path != null) File.AppendAllText(_path, line + Environment.NewLine, Encoding.UTF8);
                 }
                 catch
                 {
@@ -34,9 +46,10 @@ namespace Toolkit
                 }
             }
 
-            if (_echo)
+            if (_verbose || (!message.StartsWith("usbOnly ") && !message.StartsWith("agc endpoint ") &&
+                !message.StartsWith("capture endpoint ")) || message.Contains("FAIL") || message.Contains("SKIP"))
             {
-                Console.WriteLine(line);
+                Console.WriteLine(_verbose ? line : "[" + component + "] " + message);
             }
         }
     }

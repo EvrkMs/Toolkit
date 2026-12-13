@@ -22,8 +22,13 @@ namespace Toolkit
                     fs.Flush(true);
                 }
 
+                // Проверяем сериализацию до замены эталона и содержимое после записи.
+                Read<T>(temp);
+                byte[] expected = File.ReadAllBytes(temp);
                 if (File.Exists(path)) File.Replace(temp, path, null);
                 else File.Move(temp, path);
+                if (!Bytes.Equal(expected, File.ReadAllBytes(path)))
+                    throw new IOException("Проверка записи не пройдена: " + path);
             }
             catch
             {
