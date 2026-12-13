@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$TestPanelChange)
+$ErrorActionPreference = 'Stop'
 if ($env:USERNAME -ne 'WDAGUtilityAccount' -or $PSScriptRoot -ne 'C:\ToolkitInput') {
     throw 'Open Toolkit.wsb. This script runs only in the Windows Sandbox guest.'
 }
@@ -126,7 +127,7 @@ try {
     Set-Content 'reg\test.reg' -Encoding Unicode -Value ($header + "[HKEY_CURRENT_USER\Software\ToolkitTest]" + [Environment]::NewLine + '"Phase"="user"')
     @{
         guard = @{ enabled = $false }
-        explorer = @{ restartPolicy = 'force' }
+        explorer = @{ restartPolicy = 'auto' }
         reg = @{ enabled = $true }
         symlink = @{ enabled = $true; root = "$root\GameFix"; includeProgramData = $true; recreate = $false }
         steam = @{ enabled = $true; installPath = "$root\Steam"; source = "$root\GameFix\Steam"
@@ -141,10 +142,19 @@ try {
     Test-DirectoryLink 'Ссылка тестового Steam' "$root\Steam\appcache"
     $desktop = [Environment]::GetFolderPath('DesktopDirectory')
     $shortcut = Join-Path $desktop 'ToolkitTest.url'
+    $lnk = Join-Path $desktop 'ToolkitMissing.lnk'
+    $missingExe = "$root\MissingGame.exe"
+    $synthetic = !(Test-Path 'profiles\shortcuts\*.json')
+    $shell = New-Object -ComObject WScript.Shell
+    $pinned = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
     if (!(Test-Path 'profiles\taskbar.json')) { Invoke-ToolkitTest @('taskbar','save') }
-    if (!(Test-Path 'profiles\shortcuts\*.json')) {
+    if ($synthetic) {
         $original = '[InternetShortcut]' + [Environment]::NewLine + 'URL=https://example.invalid/'
         [IO.File]::WriteAllText($shortcut, $original)
+        $link = $shell.CreateShortcut($lnk)
+        $link.TargetPath = $missingExe
+        $link.Save()
+        $lnkHash = (Get-FileHash -LiteralPath $lnk).Hash
         Start-Sleep -Seconds 3
         Invoke-ToolkitTest @('shortcuts','save')
     }
@@ -160,21 +170,64 @@ try {
             }
         }
     }
-    if ($expected.Count) { [IO.File]::WriteAllText($shortcut, 'changed') }
+    if ($synthetic) {
+        Test-Result 'В профиле есть координаты для .url и .lnk' (
+            $snapshot.iconPositions.name -contains 'ToolkitTest' -and
+            $snapshot.iconPositions.name -contains 'ToolkitMissing')
+        [IO.File]::Delete($shortcut)
+        [IO.File]::Delete($lnk)
+    } elseif ($expected.Count) { [IO.File]::WriteAllText($shortcut, 'changed') }
+    if ($TestPanelChange) {
+        # Искусственное расхождение только в гостевой папке закреплённых ярлыков.
+        New-Item -ItemType Directory -Force -Path $pinned | Out-Null
+        $extra = Join-Path $pinned ('ToolkitExtra-' + [guid]::NewGuid().ToString('N') + '.lnk')
+        $pin = $shell.CreateShortcut($extra)
+        $pin.TargetPath = "$env:WINDIR\explorer.exe"
+        $pin.Save()
+        $panel = Get-Content 'profiles\taskbar.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+        $sample = $panel.pinnedFiles | Where-Object {
+            $_.fileName -match '^[^\\/:]+\.lnk$' -and (Test-Path -LiteralPath (Join-Path $pinned $_.fileName))
+        } | Select-Object -First 1
+        if ($sample) {
+            $samplePath = Join-Path $pinned $sample.fileName
+            [IO.File]::Delete($samplePath)
+        }
+    }
     $before = @(Get-Process explorer -ErrorAction SilentlyContinue).Id
     Invoke-ToolkitTest @('user')
     Test-Result 'Реестр игрока | HKCU\Software\ToolkitTest, Phase = user' ((Get-ItemProperty 'HKCU:\Software\ToolkitTest' -ErrorAction SilentlyContinue).Phase -eq 'user')
     Test-DirectoryLink 'Ссылка GameFix игрока' "$env:LOCALAPPDATA\ToolkitPlayer"
-    Test-Result 'Перезапуск Проводника (смена процесса)' (@(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { $_.Id -notin $before }).Count -gt 0)
+    if ($TestPanelChange) {
+        Test-Result 'Удалён лишний файл панели' (!(Test-Path -LiteralPath $extra))
+        if ($sample) {
+            Test-Result "Восстановлен файл панели $($sample.fileName)" (Test-Path -LiteralPath $samplePath)
+        }
+    }
     $userLog = Get-ChildItem "$root\logs\*-user-*.log" | Sort-Object Name -Descending | Select-Object -First 1
+    $changed = $TestPanelChange -or ([IO.File]::ReadAllText($userLog.FullName) -match 'needsRestart=True')
+    $restarted = @(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { $_.Id -notin $before }).Count -gt 0
+    Test-Result "Проводник | нужен перезапуск=$changed, сменился процесс=$restarted" ($restarted -eq $changed)
     if ($userLog -and ([IO.File]::ReadAllText($userLog.FullName) -match 'SHORTCUT\s+loaded (.+?\.json) restored=')) {
         $loaded = [IO.Path]::GetFileName($Matches[1])
         Test-Result "Загружен профиль ярлыков $loaded" $true
+        $details = [IO.File]::ReadAllText($userLog.FullName)
+        Test-Result 'Совпали все координаты из профиля' ($details -match 'verify positions: matched=([1-9]\d*)/\1\b')
+        Test-Result 'Проверены файлы панели и Taskband' ($details -match 'TASKBAR\s+verified files=')
+        if ($synthetic) {
+            Test-Result 'Заново создан .lnk с исходным содержимым' ((Test-Path -LiteralPath $lnk) -and (Get-FileHash -LiteralPath $lnk).Hash -eq $lnkHash)
+            Test-Result 'Обнаружена отсутствующая программа' ($details.Contains("WARN target missing: ToolkitMissing.lnk -> $missingExe"))
+        }
         if ($expected.ContainsKey($loaded)) {
             Test-Result 'Восстановление содержимого ярлыка ToolkitTest.url' ((Test-Path -LiteralPath $shortcut) -and
                 [Convert]::ToBase64String([IO.File]::ReadAllBytes($shortcut)) -ceq $expected[$loaded])
         }
     } else { Test-Result 'Загрузка профиля ярлыков не подтверждена' $false }
+    $before = @(Get-Process explorer -ErrorAction Stop).Id
+    Invoke-ToolkitTest @('user')
+    $after = @(Get-Process explorer -ErrorAction Stop).Id
+    $repeatLog = Get-ChildItem "$root\logs\*-user-*.log" | Sort-Object Name -Descending | Select-Object -First 1
+    Test-Result 'Повторное применение без перемещения иконок' ([IO.File]::ReadAllText($repeatLog.FullName).Contains('positions unchanged'))
+    Test-Result 'Повторное применение без перезапуска Проводника' (@(Compare-Object @($before) @($after)).Count -eq 0)
 } catch {
     Test-Result "Проверка прервана. $($_.Exception.Message)" $false
 } finally {

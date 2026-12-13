@@ -337,6 +337,7 @@ namespace Toolkit
                     File.WriteAllBytes(temp, data);
                     if (File.Exists(job.IconPath)) File.Delete(job.IconPath);
                     File.Move(temp, job.IconPath);
+                    if (!string.IsNullOrEmpty(job.UrlFile)) DesktopListView.NotifyItem(job.UrlFile, false);
 
                     Log.Write(C, "OK app=" + job.AppId + " -> " + job.IconPath);
                     return true;

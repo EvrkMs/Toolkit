@@ -70,7 +70,7 @@ namespace Toolkit
                 {
                     File.WriteAllText(file, "changed");
                     int failures = 0;
-                    if (Restore(saved.Shortcuts, ref failures, desktop, desktop) != 1 ||
+                    if (Restore(saved.Shortcuts, ref failures, desktop, desktop, false) != 1 ||
                         failures != 0 || File.ReadAllText(file) != sample) return 10;
                     Console.WriteLine("SANDBOX load verified restored=1");
                 }
@@ -117,6 +117,40 @@ namespace Toolkit
             snapshot.Resolution = target;
             snapshot.CreatedAt = DateTime.Now;
             snapshot.Shortcuts = CaptureShortcuts();
+            // Счётчик Explorer иногда стабилен ещё до появления новых файлов.
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                var names = desktopItems.Select(i => NormalizeName(i.Name)).ToList();
+                var missing = new List<string>();
+                foreach (ShortcutData link in snapshot.Shortcuts)
+                {
+                    int index = names.FindIndex(n =>
+                        string.Equals(n, NormalizeName(link.Name), StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(n, NormalizeName(link.FileName), StringComparison.OrdinalIgnoreCase));
+                    if (index >= 0) names.RemoveAt(index);
+                    else missing.Add(link.FileName);
+                }
+                if (missing.Count == 0) break;
+                if (attempt == 2)
+                {
+                    // Системные и локализованные имена могут отличаться от имён файлов.
+                    Log.Write("SHORTCUT", "WARN no matching display name: " + string.Join(", ", missing));
+                    break;
+                }
+                foreach (ShortcutData link in snapshot.Shortcuts.Where(s => missing.Contains(s.FileName)))
+                {
+                    var folder = link.Source == "common" ? Environment.SpecialFolder.CommonDesktopDirectory
+                        : Environment.SpecialFolder.DesktopDirectory;
+                    DesktopListView.NotifyItem(Path.Combine(Environment.GetFolderPath(folder), link.FileName), false);
+                }
+                Thread.Sleep(400);
+                if (!DesktopListView.TryGetStableItems(3000, out listView, out desktopItems, out stabilized)
+                    || !stabilized)
+                {
+                    Log.Write("SHORTCUT", "ERROR unstable desktop, profile unchanged");
+                    return 10;
+                }
+            }
             snapshot.IconPositions = CapturePositions(desktopItems);
 
             string path = ProfilePath(target);
@@ -170,7 +204,14 @@ namespace Toolkit
                 Log.Write("SHORTCUT", "no usable profile for " + resolution + ", using fallback: " + profilePath);
             }
 
-            List<ShortcutData> shortcuts = snapshot.Shortcuts ?? new List<ShortcutData>();
+            List<ShortcutData> shortcuts = snapshot.Shortcuts;
+            if (shortcuts == null || shortcuts.Any(item => item == null ||
+                !ShortcutCheck.Valid(item.FileName, item.ContentBase64, false)) ||
+                snapshot.IconPositions == null || snapshot.IconPositions.Any(p => p == null))
+            {
+                Log.Write("SHORTCUT", "ERROR invalid profile, desktop unchanged: " + profilePath);
+                return 10;
+            }
 
             int failures = 0;
             int removed = RemoveExtra(shortcuts, snapshot.Version >= ProfileVersion, ref failures);
@@ -188,7 +229,6 @@ namespace Toolkit
 
             if (removed > 0 || restored > 0)
             {
-                DesktopListView.Refresh();
                 Thread.Sleep(400);
             }
 
@@ -205,7 +245,6 @@ namespace Toolkit
 
             if (icons > 0)
             {
-                DesktopListView.Refresh();
                 Thread.Sleep(400);
             }
 
@@ -274,88 +313,58 @@ namespace Toolkit
             }
         }
 
+        private static int EnsureFile(string path, byte[] content, bool notify)
+        {
+            bool existed = File.Exists(path);
+            bool changed = !existed || !Bytes.Equal(File.ReadAllBytes(path), content);
+            if (changed)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                if (existed)
+                {
+                    FileAttributes attrs = File.GetAttributes(path);
+                    if ((attrs & FileAttributes.ReadOnly) != 0)
+                        File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+                }
+                File.WriteAllBytes(path, content);
+                ShortcutCheck.CheckBytes(path, content);
+                if (notify) DesktopListView.NotifyItem(path, !existed);
+                Log.Write("SHORTCUT", (existed ? "refreshed: " : "restored: ") + path);
+            }
+            ShortcutCheck.Inspect("SHORTCUT", path);
+            return changed ? 1 : 0;
+        }
+
         private static int Restore(List<ShortcutData> shortcuts, ref int failures,
-            string userDesktop, string commonDesktop)
+            string userDesktop, string commonDesktop, bool notify = true)
         {
             int restored = 0;
 
             foreach (ShortcutData item in shortcuts)
             {
-                if (string.IsNullOrWhiteSpace(item.FileName) || string.IsNullOrWhiteSpace(item.ContentBase64)) continue;
-
-                string primaryDir = string.Equals(item.Source, "common", StringComparison.OrdinalIgnoreCase)
-                    ? commonDesktop
-                    : userDesktop;
-
-                string primaryPath = Path.Combine(primaryDir, item.FileName);
-                string fallbackPath = Path.Combine(userDesktop, item.FileName);
-
-                byte[] content;
+                bool common = string.Equals(item.Source, "common", StringComparison.OrdinalIgnoreCase);
+                string primary = Path.Combine(common ? commonDesktop : userDesktop, item.FileName);
                 try
                 {
-                    content = Convert.FromBase64String(item.ContentBase64);
+                    byte[] content = Convert.FromBase64String(item.ContentBase64);
+                    try { restored += EnsureFile(primary, content, notify); }
+                    catch (UnauthorizedAccessException)
+                    {
+                        // Никогда не подменяем личный ярлык одноимённым общим.
+                        string fallback = Path.Combine(userDesktop, item.FileName);
+                        if (!common || File.Exists(primary) || File.Exists(fallback) ||
+                            shortcuts.Any(s => s.FileName.Equals(item.FileName, StringComparison.OrdinalIgnoreCase)
+                                && !string.Equals(s.Source, "common", StringComparison.OrdinalIgnoreCase))) throw;
+                        Log.Write("SHORTCUT", "WARN fallback to user desktop: " + fallback);
+                        restored += EnsureFile(fallback, content, notify);
+                    }
                 }
-                catch
+                catch (Exception ex)
                 {
                     failures++;
-                    Log.Write("SHORTCUT", "WARN invalid base64: " + item.FileName);
-                    continue;
-                }
-
-                // Ярлык на месте, но содержимое не как в профиле (испорчен, ведёт не туда):
-                // перезаписываем. Раньше существующий файл пропускался, и битый ярлык оставался.
-                string existingPath = File.Exists(primaryPath) ? primaryPath
-                    : File.Exists(fallbackPath) ? fallbackPath
-                    : null;
-
-                if (existingPath != null)
-                {
-                    try
-                    {
-                        if (Bytes.Equal(File.ReadAllBytes(existingPath), content)) continue;
-
-                        FileAttributes attributes = File.GetAttributes(existingPath);
-                        if ((attributes & FileAttributes.ReadOnly) != 0)
-                        {
-                            File.SetAttributes(existingPath, attributes & ~FileAttributes.ReadOnly);
-                        }
-
-                        File.WriteAllBytes(existingPath, content);
-                        Log.Write("SHORTCUT", "refreshed: " + existingPath);
-                        restored++;
-                    }
-                    catch (Exception ex)
-                    {
-                        failures++;
-                        Log.Write("SHORTCUT", "WARN refresh failed: " + existingPath + " :: " + ex.Message);
-                    }
-
-                    continue;
-                }
-
-                try
-                {
-                    Directory.CreateDirectory(primaryDir);
-                    File.WriteAllBytes(primaryPath, content);
-                    Log.Write("SHORTCUT", "restored: " + primaryPath);
-                    restored++;
-                }
-                catch
-                {
-                    try
-                    {
-                        File.WriteAllBytes(fallbackPath, content);
-                        Log.Write("SHORTCUT", "restored to fallback: " + fallbackPath);
-                        restored++;
-                    }
-                    catch (Exception ex)
-                    {
-                        failures++;
-                        Log.Write("SHORTCUT", "WARN restore failed: " + item.FileName + " :: " + ex.Message);
-                    }
+                    Log.Write("SHORTCUT", "ERROR restore " + primary + ": " + ex.Message);
                 }
             }
-
             return restored;
         }
 
@@ -441,6 +450,12 @@ namespace Toolkit
             }
 
             int itemCount = readyItems.Count;
+            if (stabilized && VerifyPositions(positions, readyItems, false))
+            {
+                Log.Write("SHORTCUT", "positions unchanged");
+                Log.Write("SHORTCUT", "verify positions: matched=" + positions.Count + "/" + positions.Count);
+                return true;
+            }
 
             bool wasAutoArrange = DesktopListView.DisableAutoArrange(listView);
             if (wasAutoArrange) Thread.Sleep(120);
@@ -476,6 +491,7 @@ namespace Toolkit
                     }
 
                     itemCount = currentItems.Count;
+                    if (VerifyPositions(positions, currentItems, false)) break;
                     Dictionary<string, Queue<int>> nameToIndexes = BuildNameIndex(currentItems);
 
                     int passMoved = 0;
@@ -494,7 +510,7 @@ namespace Toolkit
                             byName = idx >= 0;
                         }
 
-                        if (idx < 0 && hasUsableIndex) idx = pos.Index;
+                        if (idx < 0 && hasUsableIndex && string.IsNullOrWhiteSpace(pos.Name)) idx = pos.Index;
 
                         if (idx < 0 || idx >= itemCount)
                         {
@@ -527,7 +543,7 @@ namespace Toolkit
                                   " byIndexFallback=" + movedByIndex +
                                   " skipped=" + skipped);
 
-            return Verify(positions) && moved == positions.Count;
+            return Verify(positions);
         }
 
         private static bool Verify(List<IconPosition> expected)
@@ -543,7 +559,7 @@ namespace Toolkit
             return VerifyPositions(expected, current);
         }
 
-        private static bool VerifyPositions(List<IconPosition> expected, List<DesktopItem> current)
+        private static bool VerifyPositions(List<IconPosition> expected, List<DesktopItem> current, bool report = true)
         {
             // На общем и личном столах могут быть одноимённые ярлыки.
             // Порядок перечисления Explorer после перемещения может измениться.
@@ -556,10 +572,10 @@ namespace Toolkit
 
             foreach (IconPosition pos in expected)
             {
-                if (string.IsNullOrWhiteSpace(pos.Name)) continue;
-
                 checkedCount++;
-                DesktopItem item = byName[NormalizeName(pos.Name)]
+                IEnumerable<DesktopItem> candidates = string.IsNullOrWhiteSpace(pos.Name)
+                    ? current.Where(i => i.Index == pos.Index) : byName[NormalizeName(pos.Name)];
+                DesktopItem item = candidates
                     .Where(candidate => !used.Contains(candidate))
                     .OrderBy(candidate => Math.Max(Math.Abs((long)candidate.X - pos.X),
                                                    Math.Abs((long)candidate.Y - pos.Y)))
@@ -571,12 +587,16 @@ namespace Toolkit
                     matched++;
                     continue;
                 }
+                if (!report) return false;
                 Log.Write("SHORTCUT", "position mismatch: " + pos.Name +
                     " expected=(" + pos.X + "," + pos.Y + ") actual=" +
                     (item == null ? "missing" : "(" + item.X + "," + item.Y + ")"));
             }
 
+            if (!report) return true;
             Log.Write("SHORTCUT", "verify positions: matched=" + matched + "/" + checkedCount);
+            foreach (DesktopItem extra in current.Where(i => !used.Contains(i)))
+                Log.Write("SHORTCUT", "unmatched desktop item: " + extra.Name);
 
             if (matched < checkedCount)
             {

@@ -32,3 +32,5 @@ $config.Configuration.MappedFolders.MappedFolder[1].HostFolder = $reports
 $path = Join-Path $PSScriptRoot 'Toolkit.wsb'
 $config.Save($path)
 Write-Output "Ready: $path"
+$config.Configuration.LogonCommand.Command += ' -TestPanelChange'
+$config.Save((Join-Path $PSScriptRoot 'Toolkit-PanelTest.wsb'))

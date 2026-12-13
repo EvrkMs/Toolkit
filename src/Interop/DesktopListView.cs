@@ -274,10 +274,10 @@ namespace Toolkit
             return items;
         }
 
-        public static void Refresh()
+        public static void NotifyItem(string path, bool created)
         {
-            NativeMethods.SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero);
-            NativeMethods.SHChangeNotify(0x00002000, 0x0000, IntPtr.Zero, IntPtr.Zero);
+            // SHCNE_CREATE / SHCNE_UPDATEITEM, SHCNF_PATHW.
+            NativeMethods.SHChangeNotify(created ? 0x2u : 0x2000u, 0x5, path, IntPtr.Zero);
         }
 
         private static byte[] StructureToBytes<T>(T value) where T : struct

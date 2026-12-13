@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.Serialization;
 using Microsoft.Win32;
 
@@ -68,7 +69,9 @@ namespace Toolkit
             }
 
             Snapshot snapshot = Json.Read<Snapshot>(Paths.TaskbarProfile);
-            if (snapshot == null)
+            if (snapshot == null || snapshot.PinnedFiles == null || snapshot.TaskbandValues == null ||
+                snapshot.PinnedFiles.Any(p => p == null || !ShortcutCheck.Valid(p.FileName, p.ContentBase64, true)) ||
+                snapshot.TaskbandValues.Any(v => !ValidValue(v)))
             {
                 Log.Write("TASKBAR", "profile parse failed: " + Paths.TaskbarProfile);
                 return 10;
@@ -79,16 +82,16 @@ namespace Toolkit
             List<PinnedFile> pinnedFiles = snapshot.PinnedFiles ?? new List<PinnedFile>();
             List<TaskbandValue> taskbandValues = snapshot.TaskbandValues ?? new List<TaskbandValue>();
 
-            int removedExtra = RemoveExtraPinnedFiles(pinnedFiles);
-
             int restoredMissing;
             int refreshedContent;
             RestorePinnedFiles(pinnedFiles, out restoredMissing, out refreshedContent);
+            int removedExtra = RemoveExtraPinnedFiles(pinnedFiles);
 
             int regRemoved;
             int regSignificant;
             int regCosmetic;
             RestoreTaskbandValues(taskbandValues, out regRemoved, out regSignificant, out regCosmetic);
+            if (!VerifyProfile(pinnedFiles, taskbandValues)) return 10;
 
             int significant = removedExtra + restoredMissing + regRemoved + regSignificant;
             if (significant > 0)
@@ -105,6 +108,47 @@ namespace Toolkit
                                  " regCosmetic=" + regCosmetic +
                                  " needsRestart=" + (significant > 0));
             return 0;
+        }
+
+        private static bool ValidValue(TaskbandValue value)
+        {
+            RegistryValueKind kind;
+            object raw;
+            return value != null && TrackedValueNames().Contains(value.Name, StringComparer.OrdinalIgnoreCase)
+                && TryGetRawRegistryValue(value, out kind, out raw);
+        }
+
+        private static bool VerifyProfile(List<PinnedFile> files, List<TaskbandValue> values)
+        {
+            try
+            {
+                foreach (PinnedFile file in files)
+                {
+                    string path = Path.Combine(PinnedDir, file.FileName);
+                    ShortcutCheck.CheckBytes(path, Convert.FromBase64String(file.ContentBase64));
+                    ShortcutCheck.Inspect("TASKBAR", path);
+                }
+                if (Directory.GetFiles(PinnedDir).Count(IsAllowed) != files.Count)
+                    throw new IOException("unexpected pinned files");
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(TaskbandRegistryPath))
+                {
+                    foreach (TaskbandValue value in values)
+                    {
+                        RegistryValueKind kind;
+                        object raw;
+                        if (key == null || !TryGetRawRegistryValue(value, out kind, out raw) ||
+                            NeedsUpdate(key, value.Name, kind, raw))
+                            throw new IOException("Taskband mismatch: " + value.Name);
+                    }
+                }
+                Log.Write("TASKBAR", "verified files=" + files.Count + " values=" + values.Count);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("TASKBAR", "ERROR verification: " + ex.Message);
+                return false;
+            }
         }
 
         private static List<PinnedFile> CapturePinnedFiles()
@@ -262,11 +306,12 @@ namespace Toolkit
 
                 foreach (string existingName in key.GetValueNames())
                 {
-                    if (!existingName.StartsWith("Favorites", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!TrackedValueNames().Contains(existingName, StringComparer.OrdinalIgnoreCase)) continue;
                     if (expected.Contains(existingName)) continue;
 
                     key.DeleteValue(existingName, false);
-                    removedCount++;
+                    if (IsCosmetic(existingName)) cosmeticCount++;
+                    else removedCount++;
                     Log.Write("TASKBAR", "removed extra taskband value: " + existingName);
                 }
 

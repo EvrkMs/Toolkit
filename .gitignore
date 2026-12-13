@@ -3,4 +3,5 @@ profiles/*
 reg/*
 *.exe
 Toolkit.wsb
+Toolkit-PanelTest.wsb
 /SandboxReports/

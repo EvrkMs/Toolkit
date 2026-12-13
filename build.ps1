@@ -21,6 +21,7 @@ if ($sources.Count -eq 0) {
 $exe = Join-Path $PSScriptRoot "Toolkit.exe"
 
 $references = @(
+    "Microsoft.CSharp.dll",
     "System.dll",
     "System.Core.dll",
     "System.Runtime.Serialization.dll",
